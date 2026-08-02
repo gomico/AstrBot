@@ -203,7 +203,14 @@ class LogManager:
         "asyncio": logging.WARNING,
         "tzlocal": logging.WARNING,
         "apscheduler": logging.WARNING,
+        # openai/httpx 的 DEBUG 日志会打印完整请求体（含 base64 图片），
+        # 巨量输出会撑爆 stdout 缓冲区并阻塞事件循环（2026-08-02 事故根因）
+        "openai": logging.WARNING,
+        "httpx": logging.WARNING,
     }
+
+    # 控制台日志单条消息最大长度，超出截断（防止 base64 图片日志刷爆终端缓冲区）
+    _CONSOLE_MESSAGE_MAX_LEN: int = 2000
 
     @classmethod
     def _default_log_path(cls) -> str:
@@ -218,6 +225,17 @@ class LogManager:
         return os.path.join(get_astrbot_data_path(), configured_path)
 
     @classmethod
+    def _console_sink_format(cls, record: "Record") -> str:
+        """控制台日志格式；对超长消息做精度截断（不修改共享 record，
+        避免污染文件 sink 的完整日志）。"""
+        return (
+            "<green>[{time:HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
+            "<level>[{extra[short_levelname]}]</level>{extra[astrbot_version_tag]} "
+            f"[{{extra[source_file]}}:{{extra[source_line]}}]: "
+            f"<level>{{message:.{cls._CONSOLE_MESSAGE_MAX_LEN}}}</level>"
+        )
+
+    @classmethod
     def _setup_loguru(cls) -> None:
         if cls._configured:
             return
@@ -227,12 +245,12 @@ class LogManager:
             sys.stdout,
             level="DEBUG",
             colorize=True,
+            # enqueue=True: sink 写入移入后台线程，stdout 阻塞不再卡死事件循环。
+            # 注意：loguru 的 format(record) 仍在调用线程执行（纯格式化，开销极小），
+            # 只有 sink.write() 在 loguru-writer 后台线程执行。
+            enqueue=True,
             filter=lambda record: not record["extra"].get("is_trace", False),
-            format=(
-                "<green>[{time:HH:mm:ss.SSS}]</green> {extra[plugin_tag]} "
-                "<level>[{extra[short_levelname]}]</level>{extra[astrbot_version_tag]} "
-                "[{extra[source_file]}:{extra[source_line]}]: <level>{message}</level>"
-            ),
+            format=cls._console_sink_format,
         )
         cls._configured = True
 
